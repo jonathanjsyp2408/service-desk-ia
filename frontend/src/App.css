@@ -390,3 +390,35 @@ body {
 .caja-solucion textarea {
   min-height: 110px;
 }
+
+/* ===== Estado suspendido ===== */
+.etiqueta.estado-suspendido {
+  background: #ffedd5;
+  color: #9a3412;
+}
+
+.etiqueta.sla-pausado {
+  background: #e5e7eb;
+  color: #374151;
+}
+
+.barra-relleno.sla-pausado {
+  background: #9ca3af;
+}
+
+.aviso-suspendido {
+  margin-top: 12px;
+  padding: 12px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  border-radius: 8px;
+  color: #9a3412;
+}
+
+.caja-suspension {
+  margin-top: 16px;
+  padding: 12px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  border-radius: 8px;
+}

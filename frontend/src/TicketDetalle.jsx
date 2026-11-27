@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { peticion } from './api';
 import {
-  formatear, codigoTicket, nombreEstado, TEXTO_SLA, NIVELES, NOMBRE_CAMPO, TITULO_RESPUESTA,
+  formatear, formatearMinutos, codigoTicket, nombreEstado, TEXTO_SLA, NIVELES, NOMBRE_CAMPO,
+  TITULO_RESPUESTA, MOTIVOS_SUSPENSION,
 } from './formato';
 
-const ESTADOS = ['abierto', 'en_progreso', 'resuelto', 'cerrado'];
+const ESTADOS = ['abierto', 'en_progreso', 'suspendido', 'resuelto', 'cerrado'];
+const ESTADOS_ACTIVOS = ['abierto', 'en_progreso'];
 const ESTADOS_FINALES = ['resuelto', 'cerrado'];
 const PRIORIDADES = ['baja', 'media', 'alta', 'critica'];
 const CATEGORIAS = ['incidente', 'requerimiento', 'permiso', 'asesoria'];
@@ -35,6 +37,7 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
   const [nivel, setNivel] = useState('1');
   const [proveedor, setProveedor] = useState('');
   const [solucion, setSolucion] = useState('');
+  const [motivo, setMotivo] = useState('');
   const [guardando, setGuardando] = useState(false);
   const [respondiendo, setRespondiendo] = useState(false);
 
@@ -59,6 +62,7 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
       setNivel(String(t.nivel || 1));
       setProveedor(t.proveedor || '');
       setSolucion('');
+      setMotivo('');
       setComentarios(await peticion(`/tickets/${id}/comentarios`));
       if (esPersonal) {
         setPersonal(await peticion('/usuarios/personal'));
@@ -102,16 +106,23 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
     setMensaje('Clasificación de la IA aplicada al formulario. Revisa y presiona "Guardar cambios".');
   }
 
-  // Se pide la solucion cuando un ticket activo pasa a resuelto o cerrado
+  // Se pide la solucion cuando un ticket sin resolver pasa a resuelto o cerrado
   const pideSolucion = ticket
     && ESTADOS_FINALES.includes(estado)
     && !ESTADOS_FINALES.includes(ticket.estado);
+
+  // Se pide el motivo cuando un ticket activo pasa a suspendido
+  const pideMotivo = ticket && estado === 'suspendido' && ticket.estado !== 'suspendido';
 
   async function guardar() {
     setError('');
     setMensaje('');
     if (pideSolucion && solucion.trim().length < 10) {
       setError('Describe la solución aplicada (mínimo 10 caracteres) antes de guardar.');
+      return;
+    }
+    if (pideMotivo && !motivo) {
+      setError('Elige el motivo de la suspensión antes de guardar.');
       return;
     }
     setGuardando(true);
@@ -122,6 +133,7 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
       if (analistaId) cuerpo.analista_id = analistaId;
       if (nivel === '3') cuerpo.proveedor = proveedor;
       if (pideSolucion) cuerpo.solucion = solucion;
+      if (pideMotivo) cuerpo.motivo_suspension = motivo;
       await peticion(`/tickets/${id}`, { method: 'PATCH', body: JSON.stringify(cuerpo) });
       await cargar();
       setMensaje('Cambios guardados.');
@@ -169,6 +181,11 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
   const esperandoConfirmacion =
     ticket.tipo_respuesta_ia === 'autoservicio' && ticket.respuesta_util === null && ticket.estado === 'abierto';
 
+  // "suspendido" solo se ofrece si el ticket esta activo o ya suspendido
+  const estadosPermitidos = ESTADOS.filter((s) =>
+    s !== 'suspendido' || ESTADOS_ACTIVOS.includes(ticket.estado) || ticket.estado === 'suspendido'
+  );
+
   // Primero los analistas del mismo nivel del ticket, luego el resto
   const personalOrdenado = [...personal].sort((a, b) => {
     const aCoincide = String(a.nivel_soporte) === nivel ? 0 : 1;
@@ -210,8 +227,22 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
               : <>Sin fecha límite: falta asignar tipo y prioridad</>}
             {ticket.resuelto_en && <> · Resuelto: {formatear(ticket.resuelto_en)}</>}
             {ticket.nivel === 3 && ticket.proveedor && <> · Proveedor: {ticket.proveedor}</>}
+            {ticket.minutos_pausados > 0 && <> · Tiempo en pausa: {formatearMinutos(ticket.minutos_pausados)}</>}
           </div>
         )}
+
+        {ticket.estado === 'suspendido' && (
+          <div className="aviso-suspendido">
+            <strong>Ticket suspendido</strong> desde {formatear(ticket.suspendido_desde)} 
+            {ticket.motivo_suspension_texto && <> Motivo: {ticket.motivo_suspension_texto}.</>}
+            <div className="meta">
+              {esPersonal
+                ? 'El SLA está en pausa. Al reanudar, la fecha límite se corre el tiempo que estuvo suspendido.'
+                : 'Tu caso está en pausa. Si ya tienes la información solicitada, escríbela en los comentarios.'}
+            </div>
+          </div>
+        )}
+
         {error && <div className="error">{error}</div>}
         {mensaje && <div className="exito">{mensaje}</div>}
       </div>
@@ -341,7 +372,7 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
             <div>
               <label>Estado</label>
               <select value={estado} onChange={(e) => setEstado(e.target.value)}>
-                {ESTADOS.map((s) => (
+                {estadosPermitidos.map((s) => (
                   <option key={s} value={s}>{nombreEstado(s)}</option>
                 ))}
               </select>
@@ -396,6 +427,19 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
               </div>
             )}
           </div>
+
+          {pideMotivo && (
+            <div className="caja-suspension">
+              <label>Motivo de la suspensión *</label>
+              <select value={motivo} onChange={(e) => setMotivo(e.target.value)}>
+                <option value="">Selecciona el motivo...</option>
+                {MOTIVOS_SUSPENSION.map((m) => (
+                  <option key={m.valor} value={m.valor}>{m.texto}</option>
+                ))}
+              </select>
+              <div className="meta">Mientras esté suspendido, el SLA queda en pausa.</div>
+            </div>
+          )}
 
           {pideSolucion && (
             <div className="caja-solucion">

@@ -6,10 +6,17 @@ const { procesarTicket } = require('../ia');
 const router = express.Router();
 router.use(verificarToken); // todas las rutas de tickets exigen sesión
 
-const ESTADOS = ['abierto', 'en_progreso', 'resuelto', 'cerrado'];
+const ESTADOS = ['abierto', 'en_progreso', 'suspendido', 'resuelto', 'cerrado'];
+const ESTADOS_ACTIVOS = ['abierto', 'en_progreso'];
 const ESTADOS_FINALES = ['resuelto', 'cerrado'];
 const PRIORIDADES = ['baja', 'media', 'alta', 'critica'];
 const NIVELES = [1, 2, 3];
+const MOTIVOS_SUSPENSION = {
+  usuario_no_responde: 'El usuario no responde',
+  usuario_no_disponible: 'El usuario terminó turno o no está disponible',
+  espera_proveedor: 'En espera de proveedor',
+  espera_aprobacion: 'En espera de aprobación',
+};
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const esPersonal = (rol) => rol === 'analista' || rol === 'administrador';
 
@@ -22,12 +29,14 @@ class ErrorHttp extends Error {
 }
 
 // Estado del SLA calculado en la consulta:
-// cumplido / incumplido (ya resuelto), vencido, por_vencer (75 % del tiempo), en_tiempo
+// cumplido / incumplido (ya resuelto), pausado (suspendido), vencido,
+// por_vencer (75 % del tiempo), en_tiempo
 const SLA_ESTADO = `
   CASE
     WHEN t.fecha_limite IS NULL THEN NULL
     WHEN t.resuelto_en IS NOT NULL THEN
       CASE WHEN t.resuelto_en <= t.fecha_limite THEN 'cumplido' ELSE 'incumplido' END
+    WHEN t.estado = 'suspendido' THEN 'pausado'
     WHEN LOCALTIMESTAMP > t.fecha_limite THEN 'vencido'
     WHEN LOCALTIMESTAMP >= t.creado_en + (t.fecha_limite - t.creado_en) * 0.75 THEN 'por_vencer'
     ELSE 'en_tiempo'
@@ -38,6 +47,8 @@ const SELECT_TICKET = `
          t.categoria_ia, t.prioridad_ia, t.nivel, t.proveedor,
          t.creado_en, t.cerrado_en, t.resuelto_en, t.fecha_limite,
          ${SLA_ESTADO} AS sla_estado,
+         t.motivo_suspension, t.suspendido_desde,
+         FLOOR(EXTRACT(EPOCH FROM t.tiempo_pausado) / 60)::int AS minutos_pausados,
          t.respuesta_ia, t.tipo_respuesta_ia, t.respuesta_util, t.resuelto_por_ia,
          kb.codigo AS articulo_ia_codigo, kb.titulo AS articulo_ia_titulo,
          t.usuario_id, t.analista_id,
@@ -61,11 +72,11 @@ async function siguienteCodigo(client, categoriaId) {
   return `${rows[0].prefijo}-${String(rows[0].ultimo_numero).padStart(4, '0')}`;
 }
 
-// Fecha limite = fecha de creacion + horas del SLA segun tipo y prioridad
+// Fecha limite = creacion + horas del SLA (segun tipo y prioridad) + tiempo que estuvo en pausa
 async function recalcularFechaLimite(client, ticketId) {
   await client.query(
     `UPDATE tickets t SET fecha_limite = (
-       SELECT t.creado_en + make_interval(hours => s.horas)
+       SELECT t.creado_en + make_interval(hours => s.horas) + t.tiempo_pausado
        FROM sla s
        WHERE s.categoria_id = t.categoria_id AND s.prioridad = t.prioridad
      )
@@ -197,7 +208,13 @@ router.get('/:id', async (req, res) => {
        WHERE s.ticket_id = $1 ORDER BY s.creado_en`,
       [req.params.id]
     );
-    res.json({ ...ticket, historial: h.rows, cambios: cambios.rows, soluciones: soluciones.rows });
+    res.json({
+      ...ticket,
+      motivo_suspension_texto: MOTIVOS_SUSPENSION[ticket.motivo_suspension] || null,
+      historial: h.rows,
+      cambios: cambios.rows,
+      soluciones: soluciones.rows,
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Error interno del servidor' });
@@ -264,7 +281,9 @@ router.post('/:id/respuesta-ia', requerirRol('usuario'), async (req, res) => {
 });
 
 // PATCH /api/tickets/:id  -> analista/admin: estado, prioridad, categoria, analista_id, nivel, proveedor
-// Al pasar a resuelto o cerrado desde un estado activo, "solucion" es obligatoria.
+// - Al pasar a resuelto o cerrado desde un estado activo o suspendido, "solucion" es obligatoria.
+// - Al suspender, "motivo_suspension" es obligatorio y el SLA queda en pausa.
+// - Al reanudar, la fecha limite se corre el tiempo que estuvo suspendido.
 router.patch('/:id', requerirRol('analista', 'administrador'), async (req, res) => {
   if (!UUID_RE.test(req.params.id)) return res.status(404).json({ error: 'Ticket no encontrado' });
 
@@ -272,12 +291,15 @@ router.patch('/:id', requerirRol('analista', 'administrador'), async (req, res) 
   try {
     await client.query('BEGIN');
 
-    const { estado, prioridad, categoria, analista_id, nivel, proveedor, solucion } = req.body;
+    const {
+      estado, prioridad, categoria, analista_id, nivel, proveedor, solucion, motivo_suspension,
+    } = req.body;
 
     // Datos actuales del ticket (FOR UPDATE: nadie mas lo modifica mientras tanto)
     const act = await client.query(
       `SELECT t.estado, t.prioridad, t.categoria_id, t.codigo, t.nivel, t.proveedor,
-              t.resuelto_en, t.analista_id, c.nombre AS categoria, a.nombre AS analista
+              t.resuelto_en, t.analista_id, t.motivo_suspension,
+              c.nombre AS categoria, a.nombre AS analista
        FROM tickets t
        LEFT JOIN categorias c ON c.id = t.categoria_id
        LEFT JOIN usuarios a ON a.id = t.analista_id
@@ -302,7 +324,7 @@ router.patch('/:id', requerirRol('analista', 'administrador'), async (req, res) 
         throw new ErrorHttp(400, `Estado inválido. Usa: ${ESTADOS.join(', ')}`);
       }
 
-      // Registro de solucion: obligatorio al resolver o cerrar un ticket activo
+      // Registro de solucion: obligatorio al resolver o cerrar un ticket que no estaba resuelto
       const resuelve = ESTADOS_FINALES.includes(estado) && !ESTADOS_FINALES.includes(actual.estado);
       if (resuelve) {
         textoSolucion = typeof solucion === 'string' ? solucion.trim() : '';
@@ -312,6 +334,28 @@ router.patch('/:id', requerirRol('analista', 'administrador'), async (req, res) 
         if (textoSolucion.length > 4000) {
           throw new ErrorHttp(400, 'La solución es demasiado larga (máximo 4000 caracteres)');
         }
+      }
+
+      // Suspender: solo tickets activos y con motivo; el SLA queda en pausa
+      if (estado === 'suspendido') {
+        if (!ESTADOS_ACTIVOS.includes(actual.estado)) {
+          throw new ErrorHttp(400, 'Solo se pueden suspender tickets abiertos o en progreso');
+        }
+        if (!MOTIVOS_SUSPENSION[motivo_suspension]) {
+          throw new ErrorHttp(400, 'Elige el motivo de la suspensión');
+        }
+        add('motivo_suspension', motivo_suspension);
+        sets.push('suspendido_desde = LOCALTIMESTAMP');
+        cambios.push(['suspension', null, MOTIVOS_SUSPENSION[motivo_suspension]]);
+      }
+
+      // Reanudar: se suma el tiempo en pausa y se corre la fecha limite
+      if (actual.estado === 'suspendido') {
+        sets.push('tiempo_pausado = tiempo_pausado + (LOCALTIMESTAMP - suspendido_desde)');
+        sets.push('suspendido_desde = NULL');
+        sets.push('motivo_suspension = NULL');
+        cambios.push(['suspension', MOTIVOS_SUSPENSION[actual.motivo_suspension] || null, 'Reanudado']);
+        recalcularSla = true;
       }
 
       cambioEstado = true;

@@ -92,6 +92,7 @@ export default function Dashboard({ onExpirar }) {
     { etiqueta: 'En tiempo', cantidad: r.sla_en_tiempo, clase: 'sla-en_tiempo' },
     { etiqueta: 'Por vencer', cantidad: r.sla_por_vencer, clase: 'sla-por_vencer' },
     { etiqueta: 'Vencidos', cantidad: r.sla_vencidos, clase: 'sla-vencido' },
+    { etiqueta: 'Pausados', cantidad: r.suspendidos, clase: 'sla-pausado' },
   ];
 
   return (
@@ -107,6 +108,7 @@ export default function Dashboard({ onExpirar }) {
       <div className="tiles">
         <Tile titulo="Total de tickets" valor={r.total} />
         <Tile titulo="Activos" valor={r.activos} detalle="Abiertos o en progreso" />
+        <Tile titulo="Suspendidos" valor={r.suspendidos} detalle="SLA en pausa" />
         <Tile titulo="Resueltos" valor={r.resueltos} detalle="Resueltos o cerrados" />
         <Tile titulo="Vencidos (SLA)" valor={r.sla_vencidos} detalle="Activos fuera de su fecha límite" />
       </div>
@@ -155,7 +157,7 @@ export default function Dashboard({ onExpirar }) {
             {r.sla_cumplidos} cumplidos · {r.sla_incumplidos} incumplidos (tickets resueltos con fecha límite)
           </div>
         </div>
-        <Barras titulo="Estado del SLA (tickets activos)" datos={estadoSla} claseDe={(d) => d.clase} />
+        <Barras titulo="Estado del SLA (tickets sin resolver)" datos={estadoSla} claseDe={(d) => d.clase} />
         <Barras titulo="Tickets por tipo" datos={datos.porTipo} />
         <Barras titulo="Tickets por prioridad" datos={datos.porPrioridad} />
         <Barras titulo="Tickets por nivel de soporte" datos={datos.porNivel} />

@@ -7,6 +7,7 @@ const router = express.Router();
 router.use(verificarToken);
 router.use(requerirRol('analista', 'administrador'));
 
+// Los suspendidos no cuentan como activos: su SLA esta en pausa
 const ACTIVO = `t.estado IN ('abierto', 'en_progreso')`;
 
 // GET /api/dashboard  -> todos los indicadores en una sola respuesta
@@ -16,6 +17,7 @@ router.get('/', async (req, res) => {
       SELECT
         COUNT(*)::int AS total,
         COUNT(*) FILTER (WHERE ${ACTIVO})::int AS activos,
+        COUNT(*) FILTER (WHERE t.estado = 'suspendido')::int AS suspendidos,
         COUNT(*) FILTER (WHERE t.estado IN ('resuelto', 'cerrado'))::int AS resueltos,
 
         -- Inteligencia artificial
