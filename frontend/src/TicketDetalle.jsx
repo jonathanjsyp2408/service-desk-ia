@@ -5,6 +5,7 @@ import {
 } from './formato';
 
 const ESTADOS = ['abierto', 'en_progreso', 'resuelto', 'cerrado'];
+const ESTADOS_FINALES = ['resuelto', 'cerrado'];
 const PRIORIDADES = ['baja', 'media', 'alta', 'critica'];
 const CATEGORIAS = ['incidente', 'requerimiento', 'permiso', 'asesoria'];
 
@@ -13,10 +14,16 @@ function textoHistorial(h) {
   return `${nombreEstado(h.estado_anterior)} → ${nombreEstado(h.estado_nuevo)}`;
 }
 
+// Texto de cada persona en la lista de asignacion: analistas con su nivel
+function textoPersonal(p) {
+  return p.nivel_soporte ? `${p.nombre} (N${p.nivel_soporte})` : `${p.nombre} (${p.rol})`;
+}
+
 export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
   const [ticket, setTicket] = useState(null);
   const [comentarios, setComentarios] = useState([]);
   const [personal, setPersonal] = useState([]);
+  const [contacto, setContacto] = useState(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState('');
   const [mensaje, setMensaje] = useState('');
@@ -27,6 +34,7 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
   const [analistaId, setAnalistaId] = useState('');
   const [nivel, setNivel] = useState('1');
   const [proveedor, setProveedor] = useState('');
+  const [solucion, setSolucion] = useState('');
   const [guardando, setGuardando] = useState(false);
   const [respondiendo, setRespondiendo] = useState(false);
 
@@ -50,8 +58,12 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
       setAnalistaId(t.analista_id || '');
       setNivel(String(t.nivel || 1));
       setProveedor(t.proveedor || '');
+      setSolucion('');
       setComentarios(await peticion(`/tickets/${id}/comentarios`));
-      if (esPersonal) setPersonal(await peticion('/usuarios/personal'));
+      if (esPersonal) {
+        setPersonal(await peticion('/usuarios/personal'));
+        setContacto(await peticion(`/usuarios/contacto-ticket/${id}`).catch(() => null));
+      }
       setError('');
     } catch (err) {
       manejarError(err);
@@ -90,9 +102,18 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
     setMensaje('Clasificación de la IA aplicada al formulario. Revisa y presiona "Guardar cambios".');
   }
 
+  // Se pide la solucion cuando un ticket activo pasa a resuelto o cerrado
+  const pideSolucion = ticket
+    && ESTADOS_FINALES.includes(estado)
+    && !ESTADOS_FINALES.includes(ticket.estado);
+
   async function guardar() {
     setError('');
     setMensaje('');
+    if (pideSolucion && solucion.trim().length < 10) {
+      setError('Describe la solución aplicada (mínimo 10 caracteres) antes de guardar.');
+      return;
+    }
     setGuardando(true);
     try {
       const cuerpo = { estado, nivel: Number(nivel) };
@@ -100,6 +121,7 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
       if (categoria) cuerpo.categoria = categoria;
       if (analistaId) cuerpo.analista_id = analistaId;
       if (nivel === '3') cuerpo.proveedor = proveedor;
+      if (pideSolucion) cuerpo.solucion = solucion;
       await peticion(`/tickets/${id}`, { method: 'PATCH', body: JSON.stringify(cuerpo) });
       await cargar();
       setMensaje('Cambios guardados.');
@@ -143,8 +165,16 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
   const hayIA = ticket.categoria_ia || ticket.prioridad_ia;
   const iaCoincide = ticket.categoria_ia === ticket.categoria && ticket.prioridad_ia === ticket.prioridad;
   const cambios = ticket.cambios || [];
+  const soluciones = ticket.soluciones || [];
   const esperandoConfirmacion =
     ticket.tipo_respuesta_ia === 'autoservicio' && ticket.respuesta_util === null && ticket.estado === 'abierto';
+
+  // Primero los analistas del mismo nivel del ticket, luego el resto
+  const personalOrdenado = [...personal].sort((a, b) => {
+    const aCoincide = String(a.nivel_soporte) === nivel ? 0 : 1;
+    const bCoincide = String(b.nivel_soporte) === nivel ? 0 : 1;
+    return aCoincide - bCoincide;
+  });
 
   return (
     <>
@@ -186,6 +216,54 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
         {mensaje && <div className="exito">{mensaje}</div>}
       </div>
 
+      {esPersonal && contacto && (
+        <div className="tarjeta">
+          <h3>Datos del solicitante</h3>
+          <div className="datos-solicitante">
+            <div>
+              <span className="dato-titulo">Nombre</span>
+              <strong>{contacto.nombre}</strong>
+            </div>
+            <div>
+              <span className="dato-titulo">Cargo y área</span>
+              {contacto.cargo} · {contacto.area}
+            </div>
+            <div>
+              <span className="dato-titulo">Correo corporativo</span>
+              <a href={`mailto:${contacto.correo}`}>{contacto.correo}</a>
+            </div>
+            <div>
+              <span className="dato-titulo">Celular</span>
+              <a href={`tel:${contacto.celular}`}>{contacto.celular}</a>
+            </div>
+            <div>
+              <span className="dato-titulo">Extensión</span>
+              {contacto.extension || '—'}
+            </div>
+            <div>
+              <span className="dato-titulo">Correo personal</span>
+              {contacto.correo_personal
+                ? <a href={`mailto:${contacto.correo_personal}`}>{contacto.correo_personal}</a>
+                : '—'}
+            </div>
+            <div>
+              <span className="dato-titulo">Ubicación</span>
+              {contacto.ubicacion || '—'}
+            </div>
+            <div>
+              <span className="dato-titulo">Jefe inmediato</span>
+              {contacto.jefe_inmediato || '—'}
+            </div>
+            <div>
+              <span className="dato-titulo">Vinculación</span>
+              {contacto.tipo_vinculacion === 'contratista'
+                ? `Contratista (${contacto.empresa_contratista})`
+                : 'Empleado'}
+            </div>
+          </div>
+        </div>
+      )}
+
       {ticket.respuesta_ia && (
         <div className="tarjeta respuesta-ia">
           <h3>Respuesta del Asistente IA</h3>
@@ -214,6 +292,20 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
           {ticket.respuesta_util === false && (
             <div className="aviso-ia">El usuario indicó que la respuesta no le sirvió. El caso pasa a un analista.</div>
           )}
+        </div>
+      )}
+
+      {soluciones.length > 0 && (
+        <div className="tarjeta solucion">
+          <h3>Solución del caso</h3>
+          {soluciones.map((s) => (
+            <div key={s.id} className="solucion-item">
+              <div className="meta">
+                <strong>{s.autor}</strong> · {formatear(s.creado_en)}
+              </div>
+              <p className="texto-ia">{s.descripcion}</p>
+            </div>
+          ))}
         </div>
       )}
 
@@ -276,8 +368,8 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
               <label>Analista</label>
               <select value={analistaId} onChange={(e) => setAnalistaId(e.target.value)}>
                 <option value="">Sin asignar</option>
-                {personal.map((p) => (
-                  <option key={p.id} value={p.id}>{p.nombre} ({p.rol})</option>
+                {personalOrdenado.map((p) => (
+                  <option key={p.id} value={p.id}>{textoPersonal(p)}</option>
                 ))}
               </select>
             </div>
@@ -304,6 +396,19 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
               </div>
             )}
           </div>
+
+          {pideSolucion && (
+            <div className="caja-solucion">
+              <label>Registro de solución *</label>
+              <textarea
+                value={solucion}
+                onChange={(e) => setSolucion(e.target.value)}
+                maxLength={4000}
+                placeholder="Describe qué se hizo para resolver el caso: diagnóstico, pasos aplicados, llamadas o reuniones realizadas y resultado."
+              />
+              <div className="meta">El usuario verá esta solución en su ticket.</div>
+            </div>
+          )}
 
           <div style={{ marginTop: 16 }}>
             <button onClick={guardar} disabled={guardando}>

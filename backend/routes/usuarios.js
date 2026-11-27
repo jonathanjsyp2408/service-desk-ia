@@ -258,4 +258,23 @@ router.put('/:id', requerirRol('administrador'), async (req, res) => {
   }
 });
 
+// GET /api/usuarios/contacto-ticket/:ticketId -> datos de contacto de quien creo el ticket
+router.get('/contacto-ticket/:ticketId', requerirRol('analista', 'administrador'), async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT u.nombre, u.correo, p.correo_personal, p.celular, p.extension, p.area, p.cargo,
+              p.ubicacion, p.jefe_inmediato, p.tipo_vinculacion, p.empresa_contratista
+       FROM tickets t
+       JOIN usuarios u ON u.id = t.usuario_id
+       JOIN personas p ON p.id = u.persona_id
+       WHERE t.id = $1`,
+      [req.params.ticketId]
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'Ticket no encontrado' });
+    res.json(rows[0]);
+  } catch (err) {
+    responderError(res, err);
+  }
+});
+
 module.exports = router;

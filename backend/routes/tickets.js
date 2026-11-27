@@ -7,6 +7,7 @@ const router = express.Router();
 router.use(verificarToken); // todas las rutas de tickets exigen sesión
 
 const ESTADOS = ['abierto', 'en_progreso', 'resuelto', 'cerrado'];
+const ESTADOS_FINALES = ['resuelto', 'cerrado'];
 const PRIORIDADES = ['baja', 'media', 'alta', 'critica'];
 const NIVELES = [1, 2, 3];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -164,7 +165,7 @@ router.get('/', async (req, res) => {
   }
 });
 
-// GET /api/tickets/:id  -> detalle con historial de estados y de cambios
+// GET /api/tickets/:id  -> detalle con historial de estados, de cambios y soluciones
 router.get('/:id', async (req, res) => {
   try {
     if (!UUID_RE.test(req.params.id)) return res.status(404).json({ error: 'Ticket no encontrado' });
@@ -189,7 +190,14 @@ router.get('/:id', async (req, res) => {
        WHERE hc.ticket_id = $1 ORDER BY hc.cambiado_en`,
       [req.params.id]
     );
-    res.json({ ...ticket, historial: h.rows, cambios: cambios.rows });
+    const soluciones = await pool.query(
+      `SELECT s.id, s.descripcion, s.creado_en, u.nombre AS autor
+       FROM soluciones s
+       JOIN usuarios u ON u.id = s.autor_id
+       WHERE s.ticket_id = $1 ORDER BY s.creado_en`,
+      [req.params.id]
+    );
+    res.json({ ...ticket, historial: h.rows, cambios: cambios.rows, soluciones: soluciones.rows });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Error interno del servidor' });
@@ -256,6 +264,7 @@ router.post('/:id/respuesta-ia', requerirRol('usuario'), async (req, res) => {
 });
 
 // PATCH /api/tickets/:id  -> analista/admin: estado, prioridad, categoria, analista_id, nivel, proveedor
+// Al pasar a resuelto o cerrado desde un estado activo, "solucion" es obligatoria.
 router.patch('/:id', requerirRol('analista', 'administrador'), async (req, res) => {
   if (!UUID_RE.test(req.params.id)) return res.status(404).json({ error: 'Ticket no encontrado' });
 
@@ -263,7 +272,7 @@ router.patch('/:id', requerirRol('analista', 'administrador'), async (req, res) 
   try {
     await client.query('BEGIN');
 
-    const { estado, prioridad, categoria, analista_id, nivel, proveedor } = req.body;
+    const { estado, prioridad, categoria, analista_id, nivel, proveedor, solucion } = req.body;
 
     // Datos actuales del ticket (FOR UPDATE: nadie mas lo modifica mientras tanto)
     const act = await client.query(
@@ -285,16 +294,30 @@ router.patch('/:id', requerirRol('analista', 'administrador'), async (req, res) 
     const cambios = []; // [campo, valor_anterior, valor_nuevo]
     let recalcularSla = false;
     let cambioEstado = false;
+    let textoSolucion = '';
 
     // Estado
     if (estado !== undefined && estado !== actual.estado) {
       if (!ESTADOS.includes(estado)) {
         throw new ErrorHttp(400, `Estado inválido. Usa: ${ESTADOS.join(', ')}`);
       }
+
+      // Registro de solucion: obligatorio al resolver o cerrar un ticket activo
+      const resuelve = ESTADOS_FINALES.includes(estado) && !ESTADOS_FINALES.includes(actual.estado);
+      if (resuelve) {
+        textoSolucion = typeof solucion === 'string' ? solucion.trim() : '';
+        if (textoSolucion.length < 10) {
+          throw new ErrorHttp(400, 'Para resolver o cerrar el ticket describe la solución aplicada (mínimo 10 caracteres)');
+        }
+        if (textoSolucion.length > 4000) {
+          throw new ErrorHttp(400, 'La solución es demasiado larga (máximo 4000 caracteres)');
+        }
+      }
+
       cambioEstado = true;
       add('estado', estado);
       sets.push(estado === 'cerrado' ? 'cerrado_en = NOW()' : 'cerrado_en = NULL');
-      if (estado === 'resuelto' || estado === 'cerrado') {
+      if (ESTADOS_FINALES.includes(estado)) {
         if (!actual.resuelto_en) sets.push('resuelto_en = LOCALTIMESTAMP');
       } else {
         sets.push('resuelto_en = NULL'); // se reabrio
@@ -372,6 +395,16 @@ router.patch('/:id', requerirRol('analista', 'administrador'), async (req, res) 
         [req.params.id, actual.estado, estado]
       );
     }
+
+    // Se guarda la solucion con su autor y fecha
+    if (textoSolucion) {
+      await client.query(
+        'INSERT INTO soluciones (ticket_id, autor_id, descripcion) VALUES ($1, $2, $3)',
+        [req.params.id, req.usuario.id, textoSolucion]
+      );
+      cambios.push(['solucion', null, 'Solución registrada']);
+    }
+
     for (const [campo, anterior, nuevo] of cambios) {
       await client.query(
         `INSERT INTO historial_cambios (ticket_id, usuario_id, campo, valor_anterior, valor_nuevo)
