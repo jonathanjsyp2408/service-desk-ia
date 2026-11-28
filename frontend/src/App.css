@@ -422,3 +422,30 @@ body {
   border: 1px solid #fed7aa;
   border-radius: 8px;
 }
+
+/* ===== Adjuntos ===== */
+.lista-archivos {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+}
+
+.lista-archivos li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid #e5e7eb;
+  word-break: break-word;
+}
+
+.lista-archivos li:first-child {
+  border-top: none;
+}
+
+.subir-adjuntos {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed #d1d5db;
+}

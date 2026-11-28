@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
-import { peticion } from './api';
+import {
+  peticion, subirArchivos, descargarArchivo, validarArchivos, textoTamano,
+  ACEPTA_ADJUNTOS, MAX_ARCHIVOS, MAX_MB,
+} from './api';
 import {
   formatear, formatearMinutos, codigoTicket, nombreEstado, TEXTO_SLA, NIVELES, NOMBRE_CAMPO,
   TITULO_RESPUESTA, MOTIVOS_SUSPENSION,
@@ -21,9 +24,29 @@ function textoPersonal(p) {
   return p.nivel_soporte ? `${p.nombre} (N${p.nivel_soporte})` : `${p.nombre} (${p.rol})`;
 }
 
+// Lista de archivos con su boton de descarga
+function ListaAdjuntos({ lista, onDescargar }) {
+  return (
+    <ul className="lista-archivos">
+      {lista.map((a) => (
+        <li key={a.id}>
+          <span>
+            📎 {a.nombre_original}{' '}
+            <span className="meta">
+              ({textoTamano(a.tamano)} · {a.subido_por} · {formatear(a.creado_en)})
+            </span>
+          </span>
+          <button type="button" className="secundario" onClick={() => onDescargar(a)}>Descargar</button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
   const [ticket, setTicket] = useState(null);
   const [comentarios, setComentarios] = useState([]);
+  const [adjuntos, setAdjuntos] = useState([]);
   const [personal, setPersonal] = useState([]);
   const [contacto, setContacto] = useState(null);
   const [cargando, setCargando] = useState(true);
@@ -37,9 +60,14 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
   const [nivel, setNivel] = useState('1');
   const [proveedor, setProveedor] = useState('');
   const [solucion, setSolucion] = useState('');
+  const [evidencias, setEvidencias] = useState([]);
   const [motivo, setMotivo] = useState('');
   const [guardando, setGuardando] = useState(false);
   const [respondiendo, setRespondiendo] = useState(false);
+
+  const [nuevosArchivos, setNuevosArchivos] = useState([]);
+  const [subiendo, setSubiendo] = useState(false);
+  const [errorAdjuntos, setErrorAdjuntos] = useState('');
 
   const [texto, setTexto] = useState('');
   const [enviando, setEnviando] = useState(false);
@@ -62,8 +90,10 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
       setNivel(String(t.nivel || 1));
       setProveedor(t.proveedor || '');
       setSolucion('');
+      setEvidencias([]);
       setMotivo('');
       setComentarios(await peticion(`/tickets/${id}/comentarios`));
+      setAdjuntos(await peticion(`/tickets/${id}/adjuntos`));
       if (esPersonal) {
         setPersonal(await peticion('/usuarios/personal'));
         setContacto(await peticion(`/usuarios/contacto-ticket/${id}`).catch(() => null));
@@ -106,6 +136,43 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
     setMensaje('Clasificación de la IA aplicada al formulario. Revisa y presiona "Guardar cambios".');
   }
 
+  // Agrega archivos a una lista (adjuntos nuevos o evidencias) validando cantidad y tamaño
+  function elegir(e, lista, setLista, setProblema) {
+    const nuevos = [...lista, ...Array.from(e.target.files)];
+    e.target.value = '';
+    const problema = validarArchivos(nuevos);
+    if (problema) {
+      setProblema(problema);
+      return;
+    }
+    setProblema('');
+    setLista(nuevos);
+  }
+
+  async function descargar(a) {
+    try {
+      await descargarArchivo(`/tickets/adjuntos/${a.id}/descargar`, a.nombre_original);
+    } catch (err) {
+      if (err.status === 401) return onExpirar();
+      setErrorAdjuntos(err.message);
+    }
+  }
+
+  async function subirNuevos() {
+    setErrorAdjuntos('');
+    setSubiendo(true);
+    try {
+      await subirArchivos(`/tickets/${id}/adjuntos`, nuevosArchivos);
+      setNuevosArchivos([]);
+      setAdjuntos(await peticion(`/tickets/${id}/adjuntos`));
+    } catch (err) {
+      if (err.status === 401) return onExpirar();
+      setErrorAdjuntos(err.message);
+    } finally {
+      setSubiendo(false);
+    }
+  }
+
   // Se pide la solucion cuando un ticket sin resolver pasa a resuelto o cerrado
   const pideSolucion = ticket
     && ESTADOS_FINALES.includes(estado)
@@ -135,8 +202,18 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
       if (pideSolucion) cuerpo.solucion = solucion;
       if (pideMotivo) cuerpo.motivo_suspension = motivo;
       await peticion(`/tickets/${id}`, { method: 'PATCH', body: JSON.stringify(cuerpo) });
+
+      // Las evidencias se suben despues de guardar la solucion y quedan ligadas a ella
+      let avisoEvidencias = '';
+      if (pideSolucion && evidencias.length) {
+        try {
+          await subirArchivos(`/tickets/${id}/adjuntos`, evidencias, { evidencia: 'true' });
+        } catch (err) {
+          avisoEvidencias = ` Pero las evidencias no se pudieron subir: ${err.message}`;
+        }
+      }
       await cargar();
-      setMensaje('Cambios guardados.');
+      setMensaje('Cambios guardados.' + avisoEvidencias);
     } catch (err) {
       manejarError(err);
     } finally {
@@ -178,6 +255,7 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
   const iaCoincide = ticket.categoria_ia === ticket.categoria && ticket.prioridad_ia === ticket.prioridad;
   const cambios = ticket.cambios || [];
   const soluciones = ticket.soluciones || [];
+  const adjuntosGenerales = adjuntos.filter((a) => !a.solucion_id);
   const esperandoConfirmacion =
     ticket.tipo_respuesta_ia === 'autoservicio' && ticket.respuesta_util === null && ticket.estado === 'abierto';
 
@@ -233,7 +311,7 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
 
         {ticket.estado === 'suspendido' && (
           <div className="aviso-suspendido">
-            <strong>Ticket suspendido</strong> desde {formatear(ticket.suspendido_desde)} 
+            <strong>Ticket suspendido</strong> desde {formatear(ticket.suspendido_desde)}
             {ticket.motivo_suspension_texto && <> Motivo: {ticket.motivo_suspension_texto}.</>}
             <div className="meta">
               {esPersonal
@@ -295,6 +373,41 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
         </div>
       )}
 
+      <div className="tarjeta">
+        <h3>Adjuntos</h3>
+        {adjuntosGenerales.length === 0
+          ? <div className="vacio">Este ticket no tiene archivos adjuntos.</div>
+          : <ListaAdjuntos lista={adjuntosGenerales} onDescargar={descargar} />}
+
+        {ticket.estado !== 'cerrado' && (
+          <div className="subir-adjuntos">
+            <label>Agregar archivos</label>
+            <input type="file" multiple accept={ACEPTA_ADJUNTOS}
+              onChange={(e) => elegir(e, nuevosArchivos, setNuevosArchivos, setErrorAdjuntos)} />
+            <div className="meta">Máximo {MAX_ARCHIVOS} archivos de hasta {MAX_MB} MB cada uno.</div>
+            {nuevosArchivos.length > 0 && (
+              <>
+                <ul className="lista-archivos">
+                  {nuevosArchivos.map((a, i) => (
+                    <li key={i}>
+                      <span>📎 {a.name} <span className="meta">({textoTamano(a.size)})</span></span>
+                      <button type="button" className="enlace"
+                        onClick={() => setNuevosArchivos(nuevosArchivos.filter((_, j) => j !== i))}>
+                        Quitar
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <button type="button" onClick={subirNuevos} disabled={subiendo}>
+                  {subiendo ? 'Subiendo...' : 'Subir archivos'}
+                </button>
+              </>
+            )}
+          </div>
+        )}
+        {errorAdjuntos && <div className="error">{errorAdjuntos}</div>}
+      </div>
+
       {ticket.respuesta_ia && (
         <div className="tarjeta respuesta-ia">
           <h3>Respuesta del Asistente IA</h3>
@@ -329,14 +442,23 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
       {soluciones.length > 0 && (
         <div className="tarjeta solucion">
           <h3>Solución del caso</h3>
-          {soluciones.map((s) => (
-            <div key={s.id} className="solucion-item">
-              <div className="meta">
-                <strong>{s.autor}</strong> · {formatear(s.creado_en)}
+          {soluciones.map((s) => {
+            const evidenciasSolucion = adjuntos.filter((a) => a.solucion_id === s.id);
+            return (
+              <div key={s.id} className="solucion-item">
+                <div className="meta">
+                  <strong>{s.autor}</strong> · {formatear(s.creado_en)}
+                </div>
+                <p className="texto-ia">{s.descripcion}</p>
+                {evidenciasSolucion.length > 0 && (
+                  <>
+                    <div className="dato-titulo">Evidencias</div>
+                    <ListaAdjuntos lista={evidenciasSolucion} onDescargar={descargar} />
+                  </>
+                )}
               </div>
-              <p className="texto-ia">{s.descripcion}</p>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -451,6 +573,24 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
                 placeholder="Describe qué se hizo para resolver el caso: diagnóstico, pasos aplicados, llamadas o reuniones realizadas y resultado."
               />
               <div className="meta">El usuario verá esta solución en su ticket.</div>
+
+              <label>Evidencias (opcional)</label>
+              <input type="file" multiple accept={ACEPTA_ADJUNTOS}
+                onChange={(e) => elegir(e, evidencias, setEvidencias, setError)} />
+              <div className="meta">Capturas, audios de llamadas o actas de reunión.</div>
+              {evidencias.length > 0 && (
+                <ul className="lista-archivos">
+                  {evidencias.map((a, i) => (
+                    <li key={i}>
+                      <span>📎 {a.name} <span className="meta">({textoTamano(a.size)})</span></span>
+                      <button type="button" className="enlace"
+                        onClick={() => setEvidencias(evidencias.filter((_, j) => j !== i))}>
+                        Quitar
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
 
