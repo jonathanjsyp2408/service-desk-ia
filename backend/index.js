@@ -7,6 +7,7 @@ const comentariosRoutes = require('./routes/comentarios');
 const adjuntosRoutes = require('./routes/adjuntos');
 const usuariosRoutes = require('./routes/usuarios');
 const dashboardRoutes = require('./routes/dashboard');
+const plantillasRoutes = require('./routes/plantillas');
 
 const app = express();
 app.use(cors());
@@ -18,6 +19,7 @@ app.use('/api/tickets', comentariosRoutes);
 app.use('/api/tickets', adjuntosRoutes);
 app.use('/api/usuarios', usuariosRoutes);
 app.use('/api/dashboard', dashboardRoutes);
+app.use('/api/plantillas', plantillasRoutes);
 
 app.get('/health', (req, res) => {
   res.json({ status: 'ok' });

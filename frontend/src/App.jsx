@@ -5,6 +5,7 @@ import TicketDetalle from './TicketDetalle';
 import CrearTicket from './CrearTicket';
 import Dashboard from './Dashboard';
 import Usuarios from './Usuarios';
+import Plantillas from './Plantillas';
 import './App.css';
 
 // Opciones del menu lateral segun el rol
@@ -21,6 +22,7 @@ const MENU = {
     { id: 'inicio', texto: 'Inicio' },
     { id: 'tickets', texto: 'Tickets' },
     { id: 'usuarios', texto: 'Usuarios' },
+    { id: 'plantillas', texto: 'Plantillas' },
   ],
 };
 
@@ -83,6 +85,8 @@ export default function App() {
     contenido = <Dashboard onExpirar={cerrarSesion} />;
   } else if (vista === 'usuarios' && usuario.rol === 'administrador') {
     contenido = <Usuarios usuario={usuario} onExpirar={cerrarSesion} />;
+  } else if (vista === 'plantillas' && usuario.rol === 'administrador') {
+    contenido = <Plantillas onExpirar={cerrarSesion} />;
   } else if (vista === 'crear' && usuario.rol === 'usuario') {
     contenido = (
       <CrearTicket

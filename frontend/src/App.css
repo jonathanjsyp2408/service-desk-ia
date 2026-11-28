@@ -449,3 +449,16 @@ body {
   padding-top: 12px;
   border-top: 1px dashed #d1d5db;
 }
+
+/* ===== Plantillas de respuesta ===== */
+.caja-plantilla {
+  margin-bottom: 12px;
+  padding: 12px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+}
+
+.texto-plantilla {
+  min-height: 160px;
+}

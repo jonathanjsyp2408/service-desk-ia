@@ -69,6 +69,8 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
   const [subiendo, setSubiendo] = useState(false);
   const [errorAdjuntos, setErrorAdjuntos] = useState('');
 
+  const [plantillas, setPlantillas] = useState([]);
+  const [plantillaId, setPlantillaId] = useState('');
   const [texto, setTexto] = useState('');
   const [enviando, setEnviando] = useState(false);
 
@@ -97,6 +99,7 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
       if (esPersonal) {
         setPersonal(await peticion('/usuarios/personal'));
         setContacto(await peticion(`/usuarios/contacto-ticket/${id}`).catch(() => null));
+        setPlantillas(await peticion('/plantillas').catch(() => []));
       }
       setError('');
     } catch (err) {
@@ -221,6 +224,18 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
     }
   }
 
+  // Copia una plantilla al comentario reemplazando {nombre}, {codigo} y {analista}
+  function usarPlantilla(valor) {
+    setPlantillaId(valor);
+    const p = plantillas.find((x) => String(x.id) === valor);
+    if (!p) return;
+    const nombre = ((contacto && contacto.nombre) || ticket.solicitante || '').split(' ')[0];
+    setTexto(p.contenido
+      .replaceAll('{nombre}', nombre)
+      .replaceAll('{codigo}', codigoTicket(ticket))
+      .replaceAll('{analista}', usuario.nombre));
+  }
+
   async function comentar(e) {
     e.preventDefault();
     setError('');
@@ -232,6 +247,7 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
         body: JSON.stringify({ mensaje: texto }),
       });
       setTexto('');
+      setPlantillaId('');
       setComentarios(await peticion(`/tickets/${id}/comentarios`));
     } catch (err) {
       manejarError(err);
@@ -637,6 +653,18 @@ export default function TicketDetalle({ id, usuario, onVolver, onExpirar }) {
         ))}
 
         <form onSubmit={comentar}>
+          {esPersonal && plantillas.length > 0 && (
+            <div className="caja-plantilla">
+              <label>Usar una plantilla de respuesta</label>
+              <select value={plantillaId} onChange={(e) => usarPlantilla(e.target.value)}>
+                <option value="">Escribir sin plantilla</option>
+                {plantillas.map((p) => (
+                  <option key={p.id} value={p.id}>{p.titulo}</option>
+                ))}
+              </select>
+              <div className="meta">El texto se copia abajo con los datos del ticket. Puedes ajustarlo antes de enviar.</div>
+            </div>
+          )}
           <label>Escribir un comentario</label>
           <textarea value={texto} onChange={(e) => setTexto(e.target.value)} maxLength={2000} required />
           <div style={{ marginTop: 12 }}>
