@@ -8,6 +8,7 @@ import Usuarios from './Usuarios';
 import Plantillas from './Plantillas';
 import MiPerfil from './MiPerfil';
 import CambiarContrasena from './CambiarContrasena';
+import RestablecerContrasena from './RestablecerContrasena';
 import './App.css';
 
 // Opciones del menu lateral segun el rol
@@ -49,6 +50,10 @@ export default function App() {
   const [vista, setVista] = useState(() => vistaInicial(leerUsuario()));
   const [ticketId, setTicketId] = useState(null);
   const [aviso, setAviso] = useState('');
+  // Token del enlace de recuperacion que llega por correo (?restablecer=...)
+  const [tokenRecuperacion, setTokenRecuperacion] = useState(
+    () => new URLSearchParams(window.location.search).get('restablecer')
+  );
 
   function cerrarSesion() {
     localStorage.removeItem('token');
@@ -68,6 +73,19 @@ export default function App() {
     setVista(destino);
     setTicketId(null);
     setAviso('');
+  }
+
+  if (tokenRecuperacion) {
+    return (
+      <RestablecerContrasena
+        token={tokenRecuperacion}
+        onListo={() => {
+          // Se quita el token de la direccion y se vuelve al inicio de sesion
+          window.history.replaceState(null, '', window.location.pathname);
+          setTokenRecuperacion(null);
+        }}
+      />
+    );
   }
 
   if (!usuario) return <Login onLogin={iniciarSesion} />;
